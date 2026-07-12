@@ -55,6 +55,11 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
   }
 }
 
+/** Get the app base URL — falls back to the known production domain */
+function getAppUrl(): string {
+  return process.env.APP_URL || "https://delmonrea-nvvbuana.manus.space";
+}
+
 /** Build HTML email template for market updates */
 export function buildMarketUpdateEmail(params: {
   recipientName: string;
@@ -121,13 +126,13 @@ export function buildMarketUpdateEmail(params: {
       <div class="update-content">${params.updateContent.replace(/\n/g, "<br>")}</div>
       <p class="date-row">📅 تاريخ التحديث: ${date}</p>
       <div class="cta">
-        <a href="https://delmonrea-nvvbuana.manus.space">فتح المساعد العقاري DELMON</a>
+        <a href="${getAppUrl()}">فتح المساعد العقاري DELMON</a>
       </div>
     </div>
     <div class="footer">
       <p>مجموعة دلمون القابضة للاستثمار — جازان · خميس مشيط · أبها · الرياض</p>
       <p>تلقيت هذا البريد لأنك مشترك في تحديثات DELMON العقارية.</p>
-      <p><a href="https://delmonrea-nvvbuana.manus.space/unsubscribe?token=${params.unsubscribeToken}">إلغاء الاشتراك</a></p>
+      <p><a href="${getAppUrl()}/unsubscribe?token=${params.unsubscribeToken}">إلغاء الاشتراك</a></p>
     </div>
   </div>
 </body>
@@ -208,12 +213,12 @@ export function buildWelcomeEmail(params: { recipientName: string; email: string
         </div>
       </div>
       <div class="cta">
-        <a href="https://delmonrea-nvvbuana.manus.space">ابدأ الاستخدام الآن</a>
+        <a href="${getAppUrl()}">ابدأ الاستخدام الآن</a>
       </div>
     </div>
     <div class="footer">
       <p>مجموعة دلمون القابضة للاستثمار — جازان · خميس مشيط · أبها · الرياض</p>
-      <p><a href="https://delmonrea-nvvbuana.manus.space/unsubscribe?token=${params.unsubscribeToken}">إلغاء الاشتراك</a></p>
+      <p><a href="${getAppUrl()}/unsubscribe?token=${params.unsubscribeToken}">إلغاء الاشتراك</a></p>
     </div>
   </div>
 </body>

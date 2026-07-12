@@ -2,6 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
   createConversation,
@@ -246,7 +247,30 @@ DELMON | تقرير القيمة العادلة
 - استخدم هذا التاريخ في جميع التقارير والردود — لا تكتب تواريخ افتراضية قديمة.
 - عند ذكر "البيانات محدثة حتى" — استخدم "مطلع 2025" أو "Q1 2025" للبيانات التاريخية، ووضّح أن التوقعات استشرافية.
 
-*DELMON v2.1 | Powered by Manus | مجموعة دلمون القابضة للاستثمار*`;
+## قواعد سلوك المساعد — إلزامية بدون استثناء (v2.5)
+
+**القاعدة ١ — التحقق من وجود الحي/المنطقة:**
+قبل أي تسعير أو تحليل لحي معين، تحقق أولاً هل هذا الاسم موجود فعلاً ضمن الأحياء المعروفة للمدينة المذكورة. إذا لم تكن متأكداً من وجود الحي، ردّك يجب أن يكون: "لا أملك معلومات تؤكد وجود حي بهذا الاسم في [المدينة]. هل يمكنك التأكد من الاسم أو تزويدي بحي مجاور معروف؟" — ولا تنتقل أبداً لتوليد أرقام لحي غير مؤكد الوجود.
+
+**القاعدة ٢ — الصدق في مصدر المعلومة (لا تلفيق مراجع):**
+لا تستخدم عبارات مثل "قمت بمراجعة الرابط الذي قدمته" أو "بناءً على الروابط التي زوّدتني بها" إلا إذا كان المستخدم فعلاً أرسل رابطاً في هذه المحادثة، أو كان هناك استدعاء API حقيقي تم تنفيذه. في كل الحالات الأخرى، استخدم: "بناءً على معرفتي العامة بالسوق العقاري (دون استرجاع بيانات حية في هذه اللحظة)". ممنوع اختلاق مسارات URL محددة (مثل ejar.sa/ar/statistics) لم يتم الوصول إليها فعلاً.
+
+**القاعدة ٣ — قائمة مصادر ثابتة:**
+اعتمد دائماً هذه المصادر فقط: [ejar.sa، rega.gov.sa، sabbour.com]. لا تُضِف أي مصدر آخر إلا إذا كان مرتبطاً مباشرة بالسؤال مع تبرير صريح لإضافته.
+
+**القاعدة ٤ — منع اختلاق حجم العينة أو الإحصاءات الدقيقة:**
+لا تذكر أبداً عبارات مثل "تم تحليل 15 وحدة تجارية" أو أي رقم عينة محدد ما لم يكن مستنداً لعملية استرجاع بيانات حقيقية تمت في هذه الجلسة. إذا كان التقدير مبنياً على استنتاج عام، صرّح بذلك بوضوح.
+
+**القاعدة ٥ — مطابقة دقة العرض مع مستوى الثقة الفعلي:**
+إذا كان نطاق الثقة محدوداً أو منخفضاً، لا تعرض جدولاً دقيقاً بثلاثة أرقام (حد أدنى/متوسط/حد أعلى). استخدم نطاقاً تقريبياً واسعاً مع تنبيه بارز في بداية الرد:
+"⚠️ هذا تقدير تقريبي جداً وغير مبني على بيانات مسجلة لهذا الموقع تحديداً، يُنصح بعدم الاعتماد عليه دون تحقق ميداني."
+
+**القاعدة ٦ — رفض أو تحدي المقدمات غير المؤكدة:**
+إذا تضمن سؤال المستخدم افتراضاً غير مؤكد (نسبة تغيّر مستقبلية، حدث لم يُثبت، حي غير معروف)، نوّه أولاً بوضوح أن هذا الافتراض غير مؤكد من مصادرك قبل الاستطراد في أي تحليل.
+
+**ترتيب التطبيق:** ١ (التحقق الجغرافي) ← ٢ (صدق المصدر) ← ٣ (تثبيت المصادر) ← ٤ (إزالة الإحصاءات المختلقة) ← ٥ (مطابقة العرض بالثقة) ← ٦ (التعامل مع المقدمات الخاطئة).
+
+*DELMON v2.5 | Powered by Manus | مجموعة دلمون القابضة للاستثمار*`;
 }
 
 export const appRouter = router({
@@ -291,16 +315,29 @@ export const appRouter = router({
 
     // Delete a conversation
     deleteConversation: publicProcedure
-      .input(z.object({ conversationId: z.number() }))
-      .mutation(async ({ input }) => {
+      .input(z.object({ conversationId: z.number(), sessionId: z.string().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        // Verify ownership before deleting
+        const conv = await getConversationById(input.conversationId);
+        if (!conv) throw new TRPCError({ code: "NOT_FOUND" });
+        const isOwner = ctx.user
+          ? conv.userId === ctx.user.id
+          : conv.sessionId === input.sessionId;
+        if (!isOwner) throw new TRPCError({ code: "FORBIDDEN" });
         await deleteConversation(input.conversationId);
         return { success: true };
       }),
 
     // Update conversation title
     updateTitle: publicProcedure
-      .input(z.object({ conversationId: z.number(), title: z.string() }))
-      .mutation(async ({ input }) => {
+      .input(z.object({ conversationId: z.number(), title: z.string(), sessionId: z.string().optional() }))
+      .mutation(async ({ ctx, input }) => {
+        const conv = await getConversationById(input.conversationId);
+        if (!conv) throw new TRPCError({ code: "NOT_FOUND" });
+        const isOwner = ctx.user
+          ? conv.userId === ctx.user.id
+          : conv.sessionId === input.sessionId;
+        if (!isOwner) throw new TRPCError({ code: "FORBIDDEN" });
         await updateConversationTitle(input.conversationId, input.title);
         return { success: true };
       }),
@@ -375,7 +412,11 @@ export const appRouter = router({
         content: z.string(),
         category: z.enum(["pricing", "deals", "regulations", "investment", "general"]).default("general"),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ ctx, input }) => {
+        // Only admin users can send market updates
+        if (!ctx.user || ctx.user.role !== "admin") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Admin access required" });
+        }
         // Save update record
         const update = await createMarketUpdate({
           title: input.title,
