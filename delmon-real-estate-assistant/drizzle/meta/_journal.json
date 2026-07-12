@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1780566088932,
+      "tag": "0000_red_medusa",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1780566237722,
+      "tag": "0001_curved_charles_xavier",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1780571211876,
+      "tag": "0002_sturdy_crystal",
+      "breakpoints": true
+    }
+  ]
+}
