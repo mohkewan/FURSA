@@ -2,7 +2,13 @@ import { Request, Response } from "express";
 import { invokeLLM } from "./_core/llm";
 import { addMessage, getConversationById, getMessagesByConversation, updateConversationTitle } from "./db";
 import { buildSystemPrompt } from "./routers";
-import { buildRealEstateQuery, searchWeb, formatSearchResultsForContext, needsWebSearch } from "./webSearch";
+import {
+  buildRealEstateQuery,
+  searchWeb,
+  formatSearchResultsForContext,
+  needsWebSearch,
+  buildNoLiveResultsNotice,
+} from "./webSearch";
 
 export async function handleChatStream(req: Request, res: Response) {
   try {
@@ -71,14 +77,23 @@ export async function handleChatStream(req: Request, res: Response) {
             source: r.source,
           }));
 
-          // إرسال المصادر للواجهة
+          // إرسال المصادر الحقيقية للواجهة
           if (!finished) {
             res.write(`data: ${JSON.stringify({ sources: searchSources })}\n\n`);
+          }
+        } else if (searchResults.attemptedButEmpty) {
+          // فشل البحث الحي فعلاً — إشعار صريح لـ LLM بدل حقن روابط مُلفّقة
+          // (كانت buildFallbackResults() القديمة تُرجع هنا مصادر وهمية —
+          //  تمت إزالتها لأنها تناقض "القاعدة ٢" في buildSystemPrompt)
+          webSearchContext = buildNoLiveResultsNotice(message);
+          if (!finished) {
+            res.write(`data: ${JSON.stringify({ searchFailed: true })}\n\n`);
           }
         }
       } catch (searchError) {
         console.error("[ChatStream] Web search failed:", searchError);
-        // نكمل بدون بحث إذا فشل
+        // نكمل بدون بحث إذا فشل بشكل غير متوقع — بلا تلفيق مصادر
+        webSearchContext = buildNoLiveResultsNotice(message);
       }
     }
 
@@ -158,10 +173,7 @@ export async function handleChatStream(req: Request, res: Response) {
     // ── إصلاح تنسيق الأرقام في الرد ─────────────────────────────────────────
     // تصحيح الأرقام المبتورة: 1,700,0 → 1,700,000 | 1700000 → 1,700,000
     if (fullContent) {
-      // إصلاح الأرقام المبتورة: e.g. 1,700,0 → 1,700,000
-      // نمط: رقم بفواصل ثم فاصلة أخيرة تتبعها 1-2 رقم فقط (ليس 3)
       fullContent = fullContent.replace(/(\d{1,3}(?:,\d{3})+),(\d{1,2})(?=[^\d,]|$)/g, (match, prefix, suffix) => {
-        // أضف الأصفار المفقودة لتكملة 3 أرقام
         const paddedSuffix = suffix.padEnd(3, '0');
         return `${prefix},${paddedSuffix}`;
       });

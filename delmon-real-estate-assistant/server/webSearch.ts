@@ -1,6 +1,12 @@
 /**
  * خدمة البحث الذكي على الإنترنت
  * تستخدم Brave Search API للبحث في المصادر العقارية السعودية المفتوحة
+ *
+ * إصلاح جوهري (راجع commit سابق لـ fairValue): تمت إزالة buildFallbackResults()
+ * التي كانت تُرجع روابط ومصادر "مُلفّقة" (ejar.sa/ar/statistics إلخ) عند فشل
+ * البحث الفعلي — وكانت تُحقن في سياق المحادثة وكأنها نتائج بحث حقيقية، بما
+ * يناقض مباشرة "القاعدة ٢" في buildSystemPrompt() (ممنوع اختلاق مصادر لم يُرجع
+ * إليها فعلاً). الآن: فشل البحث = نتائج فارغة صريحة + إشعار صريح لـ LLM بذلك.
  */
 
 interface SearchResult {
@@ -14,29 +20,9 @@ interface WebSearchResponse {
   results: SearchResult[];
   query: string;
   timestamp: string;
+  /** true إذا حاولنا البحث فعلياً ولم نجد نتائج (يختلف عن عدم المحاولة أصلاً) */
+  attemptedButEmpty: boolean;
 }
-
-// مصادر عقارية سعودية موثوقة يُعطى لها الأولوية
-const TRUSTED_REAL_ESTATE_DOMAINS = [
-  "ejar.sa",
-  "rega.gov.sa",
-  "moh.gov.sa",
-  "housing.gov.sa",
-  "zatca.gov.sa",
-  "argaam.com",
-  "aleqt.com",
-  "alarabiya.net",
-  "sabq.org",
-  "okaz.com.sa",
-  "alriyadh.com",
-  "saudigazette.com.sa",
-  "spa.gov.sa",
-  "stats.gov.sa",
-  "cma.org.sa",
-  "realestate.com.sa",
-  "bayut.sa",
-  "aqar.fm",
-];
 
 /**
  * بناء استعلام بحث ذكي متخصص في العقارات السعودية — يعطي الأولوية للمصادر الرسمية
@@ -44,41 +30,30 @@ const TRUSTED_REAL_ESTATE_DOMAINS = [
 export function buildRealEstateQuery(userMessage: string): string {
   const currentYear = new Date().getFullYear();
 
-  // الكشف عن نوع السؤال
   const isPricingQuery = /سعر|أسعار|إيجار|متوسط|قيمة|تكلفة|عائد|نسبة|إشغال/i.test(userMessage);
   const isDealsQuery = /صفقة|مبيعات|سوق|اتجاه|تقرير|إحصاء|مؤشر/i.test(userMessage);
   const isRegulationQuery = /نظام|قانون|لائحة|قرار|وزارة|هيئة|تعديل|ضريبة|رسوم/i.test(userMessage);
 
   if (isPricingQuery) {
-    // للتسعير: البحث في إيجار وهيئة العقار أولاً
     return `${userMessage} متوسط أسعار ${currentYear} site:ejar.sa OR site:rega.gov.sa OR site:data.gov.sa OR site:sabbour.com`;
   }
-
   if (isDealsQuery) {
-    // للصفقات والإحصاءيات
     return `${userMessage} صفقات مسجّلة ${currentYear} site:rega.gov.sa OR site:data.gov.sa OR site:argaam.com OR site:aleqt.com`;
   }
-
   if (isRegulationQuery) {
-    // للأنظمة والقوانين
     return `${userMessage} السعودية ${currentYear} site:rega.gov.sa OR site:momah.gov.sa OR site:zatca.gov.sa OR site:housing.gov.sa`;
   }
-
-  // عام: سياق سعودي
   return `${userMessage} السوق العقاري السعودي ${currentYear}`;
 }
 
 /**
- * البحث باستخدام Brave Search API
+ * البحث باستخدام Brave Search API — المصدر الأساسي إن توفر مفتاح API
  */
-export async function searchWeb(
-  query: string,
-  maxResults: number = 5
-): Promise<WebSearchResponse> {
+export async function searchWeb(query: string, maxResults: number = 5): Promise<WebSearchResponse> {
   const apiKey = process.env.BRAVE_SEARCH_API_KEY;
 
   if (!apiKey) {
-    // إذا لم يكن المفتاح متوفراً، نستخدم DuckDuckGo HTML scraping كبديل مجاني
+    console.warn("[WebSearch] BRAVE_SEARCH_API_KEY غير مُعرّف — سيُستخدم DuckDuckGo كبديل أضعف موثوقية");
     return searchDuckDuckGo(query, maxResults);
   }
 
@@ -105,19 +80,18 @@ export async function searchWeb(
     const data = await response.json();
     const webResults = data.web?.results || [];
 
-    const results: SearchResult[] = webResults
-      .slice(0, maxResults)
-      .map((r: any) => ({
-        title: r.title || "",
-        url: r.url || "",
-        description: r.description || r.extra_snippets?.[0] || "",
-        source: extractDomain(r.url || ""),
-      }));
+    const results: SearchResult[] = webResults.slice(0, maxResults).map((r: any) => ({
+      title: r.title || "",
+      url: r.url || "",
+      description: r.description || r.extra_snippets?.[0] || "",
+      source: extractDomain(r.url || ""),
+    }));
 
     return {
       results,
       query,
       timestamp: new Date().toISOString(),
+      attemptedButEmpty: results.length === 0,
     };
   } catch (error) {
     console.error("[WebSearch] Brave Search failed, falling back to DuckDuckGo:", error);
@@ -126,14 +100,11 @@ export async function searchWeb(
 }
 
 /**
- * البحث عبر DuckDuckGo كبديل مجاني (بدون API key)
+ * البحث عبر DuckDuckGo كبديل مجاني (بدون API key) — ضعيف مع الاستعلامات العربية،
+ * يُستخدم فقط كملاذ ثانٍ. عند عدم وجود نتائج: نُرجع نتائج فارغة صراحة (لا تلفيق).
  */
-async function searchDuckDuckGo(
-  query: string,
-  maxResults: number = 5
-): Promise<WebSearchResponse> {
+async function searchDuckDuckGo(query: string, maxResults: number = 5): Promise<WebSearchResponse> {
   try {
-    // استخدام DuckDuckGo Instant Answer API
     const url = new URL("https://api.duckduckgo.com/");
     url.searchParams.set("q", query);
     url.searchParams.set("format", "json");
@@ -142,9 +113,7 @@ async function searchDuckDuckGo(
     url.searchParams.set("kl", "ar-sa");
 
     const response = await fetch(url.toString(), {
-      headers: {
-        "User-Agent": "DELMON-RealEstate-Assistant/1.0",
-      },
+      headers: { "User-Agent": "DELMON-RealEstate-Assistant/1.0" },
     });
 
     if (!response.ok) {
@@ -154,7 +123,6 @@ async function searchDuckDuckGo(
     const data = await response.json();
     const results: SearchResult[] = [];
 
-    // Abstract (النتيجة الرئيسية)
     if (data.AbstractText && data.AbstractURL) {
       results.push({
         title: data.Heading || query,
@@ -164,7 +132,6 @@ async function searchDuckDuckGo(
       });
     }
 
-    // Related Topics
     if (data.RelatedTopics) {
       for (const topic of data.RelatedTopics.slice(0, maxResults - 1)) {
         if (topic.FirstURL && topic.Text) {
@@ -178,56 +145,20 @@ async function searchDuckDuckGo(
       }
     }
 
-    // إذا لم نجد نتائج من DuckDuckGo، نُرجع نتائج عامة من المصادر الموثوقة
-    if (results.length === 0) {
-      return buildFallbackResults(query);
-    }
-
     return {
       results: results.slice(0, maxResults),
       query,
       timestamp: new Date().toISOString(),
+      attemptedButEmpty: results.length === 0,
     };
   } catch (error) {
     console.error("[WebSearch] DuckDuckGo failed:", error);
-    return buildFallbackResults(query);
+    // فشل تام — نتائج فارغة صراحة، بلا أي رابط مُلفّق
+    return { results: [], query, timestamp: new Date().toISOString(), attemptedButEmpty: true };
   }
 }
 
-/**
- * نتائج احتياطية تشير لمصادر موثوقة
- */
-function buildFallbackResults(query: string): WebSearchResponse {
-  const currentYear = new Date().getFullYear();
-  return {
-    results: [
-      {
-        title: `بيانات السوق العقاري — منصة إيجار ${currentYear}`,
-        url: "https://ejar.sa/ar/statistics",
-        description: "إحصاءات وبيانات السوق العقاري السعودي من منصة إيجار الرسمية",
-        source: "ejar.sa",
-      },
-      {
-        title: `تقارير هيئة العقار السعودية ${currentYear}`,
-        url: "https://rega.gov.sa/ar/reports",
-        description: "التقارير الرسمية لهيئة العقار السعودية حول أسعار وحجم المعاملات",
-        source: "rega.gov.sa",
-      },
-      {
-        title: "مؤشرات السوق العقاري — أرقام",
-        url: "https://argaam.com/ar/article/articledetail/sectorid/14",
-        description: "تحليلات وبيانات السوق العقاري السعودي من منصة أرقام المالية",
-        source: "argaam.com",
-      },
-    ],
-    query,
-    timestamp: new Date().toISOString(),
-  };
-}
-
-/**
- * استخراج اسم النطاق من URL
- */
+/** استخراج اسم النطاق من URL */
 function extractDomain(url: string): string {
   try {
     return new URL(url).hostname.replace("www.", "");
@@ -236,12 +167,8 @@ function extractDomain(url: string): string {
   }
 }
 
-/**
- * تنسيق نتائج البحث لإدراجها في سياق المحادثة
- */
-export function formatSearchResultsForContext(
-  searchResponse: WebSearchResponse
-): string {
+/** تنسيق نتائج البحث الفعلية لإدراجها في سياق المحادثة — لا يُستدعى إلا عند وجود نتائج حقيقية */
+export function formatSearchResultsForContext(searchResponse: WebSearchResponse): string {
   if (!searchResponse.results.length) return "";
 
   const lines = [
@@ -262,19 +189,21 @@ export function formatSearchResultsForContext(
 }
 
 /**
- * تحديد ما إذا كان السؤال يحتاج بحثاً على الإنترنت
+ * إشعار صريح لـ LLM عند فشل البحث الحي تماماً — بديل buildFallbackResults() المحذوفة.
+ * لا روابط، لا مصادر، فقط تعليمات واضحة تُفعّل "القاعدة ٢" في system prompt.
  */
+export function buildNoLiveResultsNotice(query: string): string {
+  return `\n\n---\n**[تنبيه نظام]** لم يتم العثور على نتائج بحث حية لاستعلام "${query}" في هذه اللحظة (لا يوجد BRAVE_SEARCH_API_KEY مُعرّف أو فشل كل مصادر البحث المتاحة). ` +
+    `أجب بناءً على معرفتك العامة بالسوق العقاري فقط، وصرّح صراحةً بذلك للمستخدم — لا تدّعِ استرجاع بيانات حية أو ذكر مصادر لم يتم الوصول إليها فعلياً في هذه المحادثة.\n---\n`;
+}
+
+/** تحديد ما إذا كان السؤال يحتاج بحثاً على الإنترنت */
 export function needsWebSearch(message: string): boolean {
   const searchTriggers = [
-    // أسعار وبيانات سوق
     /سعر|أسعار|إيجار|متوسط|قيمة|تكلفة|عائد|نسبة|إشغال/i,
-    // صفقات وأخبار
     /صفقة|مبيعات|سوق|اتجاه|تقرير|إحصاء|أخبار|تحديث|جديد/i,
-    // مناطق ومشاريع
     /حي|منطقة|مدينة|مشروع|مجمع|برج|مول/i,
-    // أنظمة وقوانين
     /نظام|قانون|لائحة|قرار|وزارة|هيئة|تعديل/i,
-    // تحليل استثماري
     /استثمار|عائد|ربح|خسارة|جدوى|تقييم|تحليل/i,
   ];
 
