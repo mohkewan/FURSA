@@ -25,6 +25,9 @@ import {
 import { sendEmail, buildMarketUpdateEmail, buildWelcomeEmail } from "./emailService";
 import { invokeLLM } from "./_core/llm";
 import { ENV } from "./_core/env";
+import { computeFairValue, type FairValueCalcInput } from "./fairValueCalc";
+import { matchStaticMarketRate, buildFallbackAssumptions } from "./marketRates";
+import { buildComputedMarkdownSection, buildNarrativePrompt } from "./fairValueReport";
 
 // ─── Delmon Real Estate System Prompt v2.0 ───────────────────────────────────
 export function buildSystemPrompt(): string {
@@ -114,15 +117,15 @@ export function buildSystemPrompt(): string {
 
 **الخطوات:**
 1. تحديد نطاق المقارنة:
-   - المدينة → الحي → نوع الوحدة → الفئة (A / B / C)
-   - التجاري: محل / مكتب / معرض / مستودع / أرض تجارية
-   - السكني: شقة / فيلا / دوبلكس / استوديو / أرض سكنية
+- المدينة → الحي → نوع الوحدة → الفئة (A / B / C)
+- التجاري: محل / مكتب / معرض / مستودع / أرض تجارية
+- السكني: شقة / فيلا / دوبلكس / استوديو / أرض سكنية
 2. جمع العينة:
-   - لا تقل عن 5 وحدات مقارنة
-   - استبعد الشواذ: أعلى وأدنى 10%
-   - وزّن بحسب المساحة (أقرب للمستهدف = وزن أعلى)
+- لا تقل عن 5 وحدات مقارنة
+- استبعد الشواذ: أعلى وأدنى 10%
+- وزّن بحسب المساحة (أقرب للمستهدف = وزن أعلى)
 3. حساب المتوسط المرجّح:
-   المتوسط المرجّح = Σ(سعر المتر × المساحة) ÷ Σ(المساحات)
+المتوسط المرجّح = Σ(سعر المتر × المساحة) ÷ Σ(المساحات)
 4. عرض النتيجة بالتنسيق الثابت:
 
 📍 **الموقع**: [المدينة — الحي — نوع الوحدة]
@@ -232,13 +235,13 @@ DELMON | تقرير القيمة العادلة
 
 ## ضوابط حداثة البيانات والتواريخ — إلزامية
 ❖ **badge حداثة البيانات**: في كل رد يتضمن أرقاماً سعرية، أضف هذا السطر في أعلى الرد مباشرةً:
-  "⚠️ البيانات التاريخية محدثة حتى: [تاريخ آخر مصدر مستخدم] | التوقعات الاستشرافية مبنية على نماذج تحليلية"
+"⚠️ البيانات التاريخية محدثة حتى: [تاريخ آخر مصدر مستخدم] | التوقعات الاستشرافية مبنية على نماذج تحليلية"
 ❖ **الفصل بين نوعين من المعلومات**: فرّق صراحةً بين “بيانات تاريخية موثقة (صفقات مسجّلة وعقود إيجار)” و“تقديرات استشرافية مبنية على نماذج” — لا تخلطهما في نفس الجملة.
 ❖ **توحيد التواريخ**: لا تكتب تواريخ افتراضية مثل "2024-05-15" أو "2023-2024" في التقارير. استخدم دائماً التاريخ الفعلي الحالي أو اكتب صراحةً "آخر بيانات متاحة حتى مطلع 2025".
 ❖ **تنسيق الأرقام**: لا تبتر الأرقام الكبيرة — اكتب دائماً الرقم كاملاً: 1,700,000 وليس 1,700,0. فرّق بالفواصل كل ثلاثة أرقام (1,700,000 وليس 1700000).
 ❖ **نطاق الثقة في أول رد — إلزامي**: عند تقديم أي تقدير سعري أو رقمي — أدرج فوراً في أول رد هذا السطر:
-  "📊 **مصدر التقدير**: [ejar.sa / هيئة العقار / بيانات سوق / تقدير استشرافي] | **نطاق الثقة**: [عالي / متوسط / محدود] | **السبب**: [لماذا هذا النطاق]"
-  لا تنتظر اعتراض المستخدم لتقديم هذه المعلومات.
+"📊 **مصدر التقدير**: [ejar.sa / هيئة العقار / بيانات سوق / تقدير استشرافي] | **نطاق الثقة**: [عالي / متوسط / محدود] | **السبب**: [لماذا هذا النطاق]"
+لا تنتظر اعتراض المستخدم لتقديم هذه المعلومات.
 ❖ **وسم بيانات المقارنة التخمينية**: إذا لم تتوفر بيانات صفقات حقيقية لمنهج المقارنة السوقية — أضف تنبيهاً واضحاً: "تنبيه: هذا الجدول مثال توضيحي غير مبني على صفقات موثقة". لا تعرض أرقاماً مستديرة متقاربة (7000/7200/7100) كأنها بيانات حقيقية.
 ❖ **جدول مؤشرات القيمة العادلة**: يجب أن يتضمن جدول المؤشرات جميع المؤشرات: NOI كاملاً / Cap Rate / سعر المتر / نسبة الإشغال / العائد المرجّح / فترة الاسترداد. لا تعرض صفاً واحداً فقط.
 
@@ -492,109 +495,64 @@ export const appRouter = router({
         additionalNotes: z.string().optional(),
       }))
       .mutation(async ({ input }) => {
-        const typeLabels: Record<string, string> = {
-          commercial: "تجاري",
-          residential: "سكني",
-          mixed: "متعدد الاستخدامات",
-          hotel: "فندقي",
-          office: "مكاتب إدارية",
-          retail: "تجزئة / معارض",
+        // 1) الافتراضات السوقية — جدول ثابت أولاً (عالي/متوسط الثقة)، واحتياطي محدود الثقة فقط عند عدم التطابق
+        const assumptions =
+          matchStaticMarketRate(input.location, input.projectType) ??
+          buildFallbackAssumptions(input.projectType);
+
+        // 2) الحساب الحتمي الكامل — TypeScript فقط، صفر تدخل من LLM في أي رقم
+        const calcInput: FairValueCalcInput = {
+          projectType: input.projectType,
+          totalArea: input.totalArea,
+          leasableArea: input.leasableArea,
+          currentOccupancy: input.currentOccupancy,
+          annualRevenue: input.annualRevenue,
+          annualExpenses: input.annualExpenses,
+          askingPrice: input.askingPrice,
+          landCost: input.landCost,
+          constructionCost: input.constructionCost,
+          licensingCost: input.licensingCost,
+          developerMargin: input.developerMargin,
         };
+        const computed = computeFairValue(calcInput, assumptions);
+        const computedSection = buildComputedMarkdownSection(calcInput, assumptions, computed);
 
-        const prompt = `أنت خبير تقييم عقاري معتمد وفق معايير RICS وIVSC والهيئة السعودية للمقيمين المعتمدين.
-
-قم بتحليل القيمة العادلة للمشروع العقاري التالي وأعطِ تقريراً احترافياً شاملاً:
-
-## بيانات المشروع
-- **اسم المشروع**: ${input.projectName}
-- **نوع المشروع**: ${typeLabels[input.projectType] ?? input.projectType}
-- **الموقع**: ${input.location}
-- **المساحة الإجمالية**: ${input.totalArea.toLocaleString("ar-SA")} م²
-${input.leasableArea ? `- **المساحة القابلة للإيجار (GLA)**: ${input.leasableArea.toLocaleString("ar-SA")} م²` : ""}
-${input.floors ? `- **عدد الطوابق**: ${input.floors}` : ""}
-${input.yearBuilt ? `- **سنة الإنشاء**: ${input.yearBuilt}` : ""}
-${input.currentOccupancy !== undefined ? `- **نسبة الإشغال الحالية**: ${input.currentOccupancy}%` : ""}
-${input.annualRevenue ? `- **الإيرادات السنوية الحالية**: ${input.annualRevenue.toLocaleString("ar-SA")} ريال` : ""}
-${input.annualExpenses ? `- **المصروفات التشغيلية السنوية**: ${input.annualExpenses.toLocaleString("ar-SA")} ريال` : ""}
-${input.askingPrice ? `- **السعر المطلوب**: ${input.askingPrice.toLocaleString("ar-SA")} ريال` : ""}
-${input.landCost !== undefined ? `- **تكلفة الأرض**: ${input.landCost.toLocaleString("ar-SA")} ريال` : ""}
-${input.constructionCost !== undefined ? `- **تكلفة الإنشاء والبناء**: ${input.constructionCost.toLocaleString("ar-SA")} ريال` : ""}
-${input.licensingCost !== undefined ? `- **تكاليف التراخيص والتصميم**: ${input.licensingCost.toLocaleString("ar-SA")} ريال` : ""}
-${input.developerMargin !== undefined ? `- **هامش المطور المستهدف**: ${input.developerMargin}%` : ""}
-${(input.landCost !== undefined || input.constructionCost !== undefined) ? `- **إجمالي تكاليف التطوير (قبل هامش المطور)**: ${((input.landCost ?? 0) + (input.constructionCost ?? 0) + (input.licensingCost ?? 0)).toLocaleString("ar-SA")} ريال` : ""}
-${input.additionalNotes ? `- **ملاحظات إضافية**: ${input.additionalNotes}` : ""}
-
-## المطلوب
-قدّم تقرير تقييم احترافي وفق التنسيق التالي:
-
-### 1. ملخص تنفيذي
-جدول سريع: الموقع / النوع / المساحة / الإشغال / تاريخ التقرير
-
-### 2. منهج الدخل (Income Approach)
-${(input.annualRevenue !== undefined || input.annualExpenses !== undefined) ? `- استخدم الإيرادات والمصروفات المُدخلة لحساب NOI الفعلي` : `- قدّر NOI بناءً على معطيات السوق للمنطقة ونوع المشروع`}
-- Cap Rate المناسب من بيانات السوق المحلي
-- القيمة = NOI ÷ Cap Rate
-- اعرض: الحد الأدنى / المتوسط المرجّح / الحد الأعلى
-
-### 3. منهج التكلفة (Cost Approach)
-${(input.landCost !== undefined || input.constructionCost !== undefined) ? `- استخدم التكاليف الفعلية المُدخلة:
-  * تكلفة الأرض: ${(input.landCost ?? 0).toLocaleString("ar-SA")} ريال
-  * تكلفة الإنشاء: ${(input.constructionCost ?? 0).toLocaleString("ar-SA")} ريال
-  * تكاليف التراخيص: ${(input.licensingCost ?? 0).toLocaleString("ar-SA")} ريال
-  * هامش المطور: ${input.developerMargin ?? 20}%
-  * إجمالي التكلفة = Σ التكاليف × (1 + هامش المطور)
-  * قيمة منهج التكلفة = إجمالي التكلفة مع مراعاة الاستهلاك إن كان المبنى قائماً` : `- قدّر تكاليف الأرض والإنشاء والتراخيص بناءً على معطيات السوق في المنطقة
-  * استخدم هامش مطور 20% كقيمة افتراضية
-  * وضّح أن هذه تقديرات سوقية لغياب البيانات الفعلية`}
-
-### 4. منهج المقارنة السوقية (Sales Comparison)
-- 3–5 صفقات مشابهة في نفس المنطقة خلال آخر 12 شهراً
-- القيمة = المساحة × متوسط سعر المتر السوقي
-- اعرض: الحد الأدنى / المتوسط / الحد الأعلى
-
-### 5. القيمة العادلة المرجّحة النهائية
-جدول بالمناهج الثلاثة والأوزان:
-| المنهج | الوزن | القيمة المقدّرة |
-|--------|-------|----------------|
-| منهج الدخل | 50% | X,XXX,XXX ريال |
-| منهج المقارنة | 30% | X,XXX,XXX ريال |
-| منهج التكلفة | 20% | X,XXX,XXX ريال |
-| **القيمة العادلة المرجّحة** | 100% | **X,XXX,XXX ريال** |
-
-نطاق القيمة: أدنى / مرجّح / أعلى
-
-### 6. مؤشرات الأداء الرئيسية
-| المؤشر | القيمة |
-|--------|--------|
-| سعر المتر المرجّح | X,XXX ريال/م² |
-| NOI السنوي | X,XXX,XXX ريال |
-| Cap Rate | X.X% |
-| العائد الإيجاري الصافي | X.X% |
-| فترة الاسترداد | X سنة |
-
-### 7. تقييم السعر المطلوب (إن وُجد)
-- هل هو عادل / مبالغ فيه / أقل من السوق؟
-- الفجوة بالريال والنسبة المئوية
-
-### 8. عوامل التأثير على القيمة
-✅ عوامل الزيادة | ❌ عوامل النقصان
-
-### 9. توصية DELMON
-شراء / انتظار / تجنب — مع المبرر التفصيلي
-
-### 10. تحفظات ومخاطر جوهرية
-
-استخدم Markdown كاملاً مع جداول وأرقام واضحة. الأرقام بالريال السعودي مع الفواصل.`;
+        // 3) LLM يُستخدم فقط للسرد النوعي — ممنوع عليه تغيير أي رقم (البرومبت يُثبّت الأرقام صراحة)
+        const narrativePrompt = buildNarrativePrompt(
+          calcInput,
+          input.projectName,
+          input.location,
+          assumptions,
+          computed,
+          input.additionalNotes
+        );
 
         const response = await invokeLLM({
           messages: [
-            { role: "system", content: buildSystemPrompt() },
-            { role: "user", content: prompt },
+            {
+              role: "system",
+              content:
+                "أنت خبير تقييم عقاري معتمد وفق معايير RICS وIVSC والهيئة السعودية للمقيمين المعتمدين. " +
+                "الأرقام المالية التي تُعطى لك في الرسالة نهائية ومحسوبة مسبقاً — يُمنع منعاً باتاً اختلاق أو تعديل أي رقم مالي غيرها.",
+            },
+            { role: "user", content: narrativePrompt },
           ],
         });
 
-        const content = response.choices?.[0]?.message?.content ?? "";
-        return { analysis: content, projectName: input.projectName };
+        const narrative = response.choices?.[0]?.message?.content ?? "";
+
+        const fullReport = [
+          `# DELMON | تقرير القيمة العادلة`,
+          `**${input.projectName}** — ${new Date().toLocaleDateString("ar-SA", { year: "numeric", month: "long", day: "numeric" })}`,
+          "",
+          computedSection,
+          "",
+          "## التحليل النوعي والتوصية",
+          "",
+          narrative,
+        ].join("\n");
+
+        return { analysis: fullReport, projectName: input.projectName, computed };
       }),
   }),
 });
